@@ -49,11 +49,41 @@ The LLM may receive information such as:
 - Total farm power
 - Wake interaction information
 
-Based on these conditions, the LLM will recommend possible turbine control settings.
+Using this information, the LLM will interpret the overall operating conditions and generate guidance aimed at improving wind farm performance. Depending on the experimental design, this guidance may include:
 
-At this stage, the purpose is to test the underlying theory and determine whether LLM-generated recommendations can improve or support conventional wind farm control methods.
+Identification of turbines most affected by wake interactions
+Suggested turbines for yaw adjustment
+Candidate yaw angle recommendations or adjustment ranges
+Explanations supporting the proposed recommendations
 
-The project does not currently use reinforcement learning.
+At this stage, the objective is not to replace existing optimisation methods, but to investigate whether an LLM can provide meaningful strategic guidance that could support future autonomous wind farm control systems.
+
+The project currently focuses on validating the underlying concept using FLORIS simulations. Reinforcement learning and multi-agent coordination will be investigated in later stages of the research.
+
+I also like to distinguish between inputs, reasoning, and outputs, even at this early stage.
+
+Inputs
+Wind speed
+Wind direction
+Turbine positions
+Current yaw angles
+Individual turbine power
+Total farm power
+Wake interaction information
+
+↓
+
+LLM reasoning
+
+The LLM analyses the current operating conditions, interprets wake interactions across the farm, and identifies potential opportunities to improve overall performance through coordinated yaw control.
+
+↓
+
+Outputs
+Turbines requiring adjustment
+Suggested yaw angle(s) or adjustment ranges
+Expected objective (e.g., reduce wake losses or improve farm power)
+Explanation for the recommendation
 
 ## Technologies
 
