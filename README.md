@@ -96,20 +96,59 @@ Explanation for the recommendation
 
 ## Project Structure
 
+The repository contains two packages. `phd_wake_control` holds the original standalone scripts and is kept unchanged as the reference implementation. `agentic_wind_farm` is the layered rewrite that the LLM guidance layer is built on.
+
 ```text
 src/
-└── phd_wake_control/
-    ├── __init__.py
-    ├── floris_inputs/
-    │   └── two_turbine.yaml
-    ├── main.py
-    ├── plot.py
-    ├── test.py
-    └── yaw.py
+├── phd_wake_control/          # original scripts, unchanged
+│   ├── floris_inputs/
+│   │   └── two_turbine.yaml
+│   ├── main.py
+│   ├── plot.py
+│   ├── test.py
+│   └── yaw.py
+└── agentic_wind_farm/
+    ├── domain/                # pure models, yaw limits, port definitions
+    │   ├── models.py
+    │   ├── ports.py
+    │   └── constraints.py
+    ├── application/           # orchestration built only on the domain
+    │   ├── observation.py
+    │   ├── sweep_optimiser.py
+    │   └── evaluation.py
+    ├── infrastructure/        # adapters onto FLORIS, Groq, the environment
+    │   ├── config.py
+    │   ├── floris_simulator.py
+    │   └── groq_advisor.py
+    ├── interface/             # command line and plotting
+    │   ├── cli.py
+    │   └── visualisation.py
+    └── config/
+        └── gch.yaml
+tests/
 pyproject.toml
 README.md
 .gitignore
 ```
+
+### Architecture
+
+Dependencies point inward only: `interface` depends on `application`, which depends on `domain`. `infrastructure` implements the protocols declared in `domain/ports.py`, and concrete adapters are constructed in one place only, `interface/cli.py`.
+
+Nothing in `domain` or `application` imports FLORIS, the Groq client or the environment, so the control logic can be tested without a solver, an API key or a network connection.
+
+Two protocols carry the design:
+
+- **`WakeSimulator`** evaluates a *batch* of yaw configurations. FLORIS vectorises across operating conditions, so solving a 61-angle sweep in one call is bit-identical to looping and roughly 35 times faster. A one-at-a-time interface would forfeit that.
+- **`YawAdvisor`** proposes a yaw configuration for an observed farm state. Both the exhaustive sweep and the LLM implement it, which is what makes them directly comparable. Every recommendation is simulated before any gain is reported, so an advisor cannot claim an improvement it did not achieve.
+
+### The LLM advisor
+
+The Groq adapter is a [Pydantic AI](https://ai.pydantic.dev/) `Agent` whose `output_type` is the `YawProposal` model. The schema the model must satisfy is derived from that class and enforced by the framework, so the JSON contract lives in one typed place rather than as prose in the prompt.
+
+An output validator checks the two things a schema cannot express: that the number of angles matches the farm, and that every angle lies within the structural yaw limit. A failure raises `ModelRetry`, which hands the model a specific correction and asks again.
+
+An inadmissible angle is deliberately *not* clamped. Silently folding an 85° proposal down to the 30° limit would turn a nonsense recommendation into the optimal one and inflate the advisor's score, which would defeat the purpose of measuring it. If the model cannot produce an admissible answer within its retry budget, the run fails instead.
 
 ## Setup
 
@@ -197,19 +236,42 @@ cp .env_sample .env
 
 Then open `.env` and replace each placeholder with the real value:
 
-| Variable       | Purpose                                          | Where to obtain it                                     |
-| -------------- | ------------------------------------------------ | ------------------------------------------------------ |
-| `GROQ_API_KEY` | Authenticates requests to the Groq inference API | [console.groq.com/keys](https://console.groq.com/keys) |
+| Variable       | Purpose                                          | Where to obtain it                                       |
+| -------------- | ------------------------------------------------ | -------------------------------------------------------- |
+| `GROQ_API_KEY` | Authenticates requests to the Groq inference API | [console.groq.com/keys](https://console.groq.com/keys)   |
+| `GROQ_MODEL`   | Which Groq-hosted model advises on yaw settings  | [console.groq.com/docs/models](https://console.groq.com/docs/models) |
 
 `.env` is listed in `.gitignore` and is never committed. Keep
 your own local copy. When a new variable is introduced, add it to `.env_sample`
 with a placeholder value and commit that file.
 
+The file is read by pydantic-settings, so no separate loading step is needed. Real environment variables take precedence over `.env`, which lets CI or a shell export override a local file.
+
 ## Running
 
-The scripts resolve `floris_inputs/two_turbine.yaml` relative to the installed
-package, so they can be run from any working directory once the environment is
-active:
+### The `awf` command
+
+`agentic_wind_farm` installs a command line entry point. Every subcommand accepts `--wind-speed`, `--wind-direction`, `--ti`, `--layout-x`, `--layout-y` and the yaw limits `--min-yaw` / `--max-yaw` / `--yaw-step`.
+
+```bash
+awf observe                      # farm state with every rotor aligned
+awf sweep                        # best yaw setting by exhaustive search
+awf advise                       # ask the LLM for a recommendation
+awf compare                      # score the LLM against the search
+awf visualise --save wake.png    # plot the wake field
+```
+
+Only `advise` and `compare` need a `GROQ_API_KEY`; everything else runs offline.
+
+`--adjustable` restricts which turbines are allowed to yaw. The search is exponential in that count, so at the default one-degree resolution one turbine is 61 candidates, two are about 3,700, and three are about 226,000. Above a ceiling the sweep refuses to start rather than running indefinitely, which is the gap the LLM layer exists to explore.
+
+For the two-turbine case at 8 m/s, `awf compare` reports the exhaustive optimum, the LLM's recommendation, and a scorecard giving the share of the achievable gain the LLM captured.
+
+Note that the optimum for this case falls on the +30° yaw limit, so it is reported as sitting on a bound: the true optimum may lie beyond the admissible range.
+
+### The original scripts
+
+`phd_wake_control` is unchanged and still runs directly. It resolves `floris_inputs/two_turbine.yaml` relative to the installed package, so it works from any working directory:
 
 ```bash
 python -m phd_wake_control.main
@@ -217,5 +279,13 @@ python -m phd_wake_control.yaw
 python -m phd_wake_control.plot
 ```
 
-`main.py` prompts for a wind speed and a turbulence intensity, then reports the
-baseline and yaw-optimised farm power.
+`main.py` prompts for a wind speed and a turbulence intensity, then reports the baseline and yaw-optimised farm power.
+
+## Tests
+
+```bash
+uv run pytest              # everything
+uv run pytest -m "not slow"  # skip the tests that run the FLORIS solver
+```
+
+The domain and application layers are tested against an analytic fake simulator, and the LLM advisor against Pydantic AI's `FunctionModel`, so the bulk of the suite needs neither FLORIS, nor an API key, nor a network connection. The tests marked `slow` run the real solver and pin the reference figures for the two-turbine case.
