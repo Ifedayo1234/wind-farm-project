@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "wind-farm-project"
+version = "0.1.0"
+description = "Scalable wind farm wake control with FLORIS and LLM assistance"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "floris",
+    "matplotlib",
+    "numpy",
+]
+
+[dependency-groups]
+dev = [
+    "ruff",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/phd_wake_control"]
+
+[tool.ruff]
+target-version = "py312"
+src = ["src"]

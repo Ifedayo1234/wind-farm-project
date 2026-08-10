@@ -2,7 +2,9 @@
 
 from floris import FlorisModel
 
-fmodel = FlorisModel("floris_inputs/two_turbine.yaml")
+from phd_wake_control import TWO_TURBINE_INPUT_FILE
+
+fmodel = FlorisModel(str(TWO_TURBINE_INPUT_FILE))
 
 fmodel.set(
     layout_x=[0.0, 500.0],
