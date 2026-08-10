@@ -97,14 +97,41 @@ Explanation for the recommendation
 ## Project Structure
 
 ```text
-PhD_Wake_Control/
-├── floris_inputs/
-│   └── two_turbine.yaml
-├── main.py
-├── plot.py
-├── test.py
-├── yaw.py
-├── requirements.txt
-├── README.md
-├── .gitignore
-└── .venv/
+src/
+└── phd_wake_control/
+    ├── __init__.py
+    ├── floris_inputs/
+    │   └── two_turbine.yaml
+    ├── main.py
+    ├── plot.py
+    ├── test.py
+    └── yaw.py
+pyproject.toml
+README.md
+.gitignore
+```
+
+## Installation
+
+The project is an installable Python package (Python 3.12 or newer):
+
+```bash
+pip install -e .
+```
+
+Or, with uv:
+
+```bash
+uv sync
+```
+
+## Running
+
+The scripts resolve `floris_inputs/two_turbine.yaml` relative to the installed
+package, so they can be run from any working directory:
+
+```bash
+python -m phd_wake_control.main
+python -m phd_wake_control.yaw
+python -m phd_wake_control.plot
+```
