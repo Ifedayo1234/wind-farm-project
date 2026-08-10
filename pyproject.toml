@@ -12,16 +12,29 @@ dependencies = [
     "floris",
     "matplotlib",
     "numpy",
+    "pydantic",
+    "pydantic-ai-slim[groq]>=2.27.0",
+    "pydantic-settings",
 ]
 
 [dependency-groups]
 dev = [
+    "pytest",
     "ruff",
 ]
 
+[project.scripts]
+awf = "agentic_wind_farm.interface.cli:main"
+
 [tool.hatch.build.targets.wheel]
-packages = ["src/phd_wake_control"]
+packages = ["src/phd_wake_control", "src/agentic_wind_farm"]
 
 [tool.ruff]
 target-version = "py312"
 src = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "slow: integration tests that run the FLORIS solver",
+]
