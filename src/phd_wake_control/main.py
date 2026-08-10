@@ -4,12 +4,14 @@ import numpy as np
 from floris import FlorisModel
 from floris.flow_visualization import visualize_cut_plane
 
+from phd_wake_control import TWO_TURBINE_INPUT_FILE
+
 
 # =====================================================
 # Fixed model settings
 # =====================================================
 
-FLORIS_INPUT_FILE = "floris_inputs/two_turbine.yaml"
+FLORIS_INPUT_FILE = str(TWO_TURBINE_INPUT_FILE)
 
 LAYOUT_X = [0.0, 500.0]
 LAYOUT_Y = [0.0, 0.0]

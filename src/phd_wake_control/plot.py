@@ -4,11 +4,13 @@ import numpy as np
 from floris import FlorisModel
 from floris.flow_visualization import visualize_cut_plane
 
+from phd_wake_control import TWO_TURBINE_INPUT_FILE
+
 # =====================================================
 # Load the FLORIS model
 # =====================================================
 
-fmodel = FlorisModel("floris_inputs/two_turbine.yaml")
+fmodel = FlorisModel(str(TWO_TURBINE_INPUT_FILE))
 
 # =====================================================
 # Define the wind farm
