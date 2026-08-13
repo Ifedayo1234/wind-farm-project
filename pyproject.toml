@@ -15,6 +15,7 @@ dependencies = [
     "pydantic",
     "pydantic-ai-slim[groq]>=2.27.0",
     "pydantic-settings",
+    "reflex>=0.9.8",
 ]
 
 [dependency-groups]

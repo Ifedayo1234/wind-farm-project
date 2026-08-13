@@ -91,6 +91,7 @@ Explanation for the recommendation
 - FLORIS
 - NumPy
 - Matplotlib
+- Reflex (the web interface)
 - YAML configuration files
 - Large Language Models
 
@@ -115,16 +116,32 @@ src/
     ├── application/           # orchestration built only on the domain
     │   ├── observation.py
     │   ├── sweep_optimiser.py
+    │   ├── serial_refine.py   # near-optimal search that scales past 3 turbines
+    │   ├── selection.py       # which of two equally good settings to prefer
     │   └── evaluation.py
     ├── infrastructure/        # adapters onto FLORIS, Groq, the environment
     │   ├── config.py
     │   ├── floris_simulator.py
-    │   └── groq_advisor.py
-    ├── interface/             # command line and plotting
+    │   ├── analytic_simulator.py   # fast stand-in for FLORIS, drives the UI
+    │   ├── groq_advisor.py
+    │   └── stub_advisor.py         # stand-in for the LLM, no key needed
+    ├── interface/             # command line, plotting and the web app
     │   ├── cli.py
-    │   └── visualisation.py
+    │   ├── visualisation.py
+    │   └── web/               # the Wake Control Workbench (Reflex)
+    │       ├── app.py         # routes and the stylesheet
+    │       ├── state.py       # one root state, nine panel substates
+    │       ├── engine.py      # the simulator the interface runs against
+    │       ├── search.py      # chunked exhaustive search
+    │       ├── sweep.py       # solving a range of conditions
+    │       ├── geometry.py    # data to SVG coordinates
+    │       ├── wake_canvas.jsx / wake_model.js   # client-side canvas
+    │       ├── components/
+    │       └── pages/
     └── config/
         └── gch.yaml
+assets/wcw.css                 # the design's tokens, light and dark
+rxconfig.py
 tests/
 pyproject.toml
 README.md
@@ -136,6 +153,8 @@ README.md
 Dependencies point inward only: `interface` depends on `application`, which depends on `domain`. `infrastructure` implements the protocols declared in `domain/ports.py`, and concrete adapters are constructed in one place only, `interface/cli.py`.
 
 Nothing in `domain` or `application` imports FLORIS, the Groq client or the environment, so the control logic can be tested without a solver, an API key or a network connection.
+
+`interface/__init__.py` and `infrastructure/__init__.py` resolve their names lazily, through a module-level `__getattr__`. Importing them eagerly cost 1.3 seconds because it pulled in FLORIS, pydantic-ai and matplotlib; the web app re-imports its app module on every hot reload and needs none of them. Attribute access behaves exactly as before -- `from agentic_wind_farm.infrastructure import Settings` still works -- but only the submodule that owns the name is loaded.
 
 Two protocols carry the design:
 
@@ -269,6 +288,48 @@ For the two-turbine case at 8 m/s, `awf compare` reports the exhaustive optimum,
 
 Note that the optimum for this case falls on the +30° yaw limit, so it is reported as sitting on a bound: the true optimum may lie beyond the admissible range.
 
+### The Wake Control Workbench
+
+The web interface. It answers the thing the command line cannot: what the wake
+actually looks like, and how the LLM's advice compares with the best available
+setting across a *range* of conditions rather than at one point.
+
+```bash
+reflex run          # then open http://localhost:3000
+```
+
+No API key is needed, and no FLORIS either. Both are stubbed:
+
+- **`AnalyticWakeSimulator`** replaces FLORIS. A closed-form Gaussian wake model,
+  calibrated so the two-turbine validation case comes out right -- 1.754 MW and
+  0.355 MW at 8 m/s, a farm total of 2.109 MW, and a +30° optimum worth +3.37%.
+  It runs in microseconds where FLORIS takes about a second, which is what makes a
+  61-point curve behind a slider possible. Away from that operating point it drifts
+  by up to ten per cent, and `test_analytic_floris_cross_check.py` records exactly
+  where the two models part company.
+- **`StubYawAdvisor`** replaces Groq. It produces a *plausibly imperfect* answer --
+  near-optimal, pulled back and rounded to multiples of 5° the way a model proposes
+  round numbers -- and claims more than it achieved, so the panel that separates a
+  claim from a measurement has something real to separate. Its failure modes are
+  selectable from a scaffolding row, because a live model will not produce them on
+  demand.
+
+Both sit behind the `WakeSimulator` and `YawAdvisor` protocols, so swapping in the
+real thing is a line in `interface/web/engine.py`.
+
+Two screens. **Workbench** is one operating point: place and drag turbines on a live
+wake field, set the wind, run either search, ask the advisor, and read the scorecard.
+**Sweep** holds the layout and walks one condition across its range, so advisor
+performance becomes a curve rather than an anecdote.
+
+The canvas is a wrapped local JSX component rather than Python, because placing and
+dragging a turbine is a per-frame interaction and a websocket round trip inside a
+drag loop is not one. It paints and handles pointers locally and reports to Python on
+release. It carries its own copy of the wake model to shade the field, which is kept
+honest by a parity test that runs both halves over 1,176 inputs and requires them to
+agree to 1e-9 -- and bounded by a rule: no number the user reads is computed in the
+browser.
+
 ### The original scripts
 
 `phd_wake_control` is unchanged and still runs directly. It resolves `floris_inputs/two_turbine.yaml` relative to the installed package, so it works from any working directory:
@@ -289,3 +350,11 @@ uv run pytest -m "not slow"  # skip the tests that run the FLORIS solver
 ```
 
 The domain and application layers are tested against an analytic fake simulator, and the LLM advisor against Pydantic AI's `FunctionModel`, so the bulk of the suite needs neither FLORIS, nor an API key, nor a network connection. The tests marked `slow` run the real solver and pin the reference figures for the two-turbine case.
+
+The web interface follows the same rule: no component does arithmetic, so everything worth checking sits in a state var or a pure function and is tested without a browser. Two files are worth knowing about.
+
+`test_analytic_floris_cross_check.py` records how far the fast stand-in can be trusted -- exact at the calibration point, and up to ten per cent out away from it. It also pins the *direction* of wake deflection against FLORIS on an off-axis layout. That test exists because the design prototype had the sign inverted, and the two-turbine reference case cannot see it: with the downstream rotor dead in line the deficit is even in yaw, so ±30° tie exactly.
+
+`test_wake_model_parity.py` runs the browser's copy of the wake model through `node` over 1,176 inputs and requires it to match the Python one to 1e-9. Skipped when `node` is unavailable.
+
+What genuinely needs a browser -- drag, the colour-mode swap, background progress and cancellation -- is not tested and is listed as such rather than pretended about.
