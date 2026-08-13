@@ -1,0 +1,128 @@
+/* Wake Control Workbench design tokens.
+ *
+ * Lifted from the design prototype, with one change: the prototype keyed dark
+ * mode off [data-theme="dark"], but Reflex's built-in ThemeProvider toggles a
+ * `light`/`dark` class on <html> and already handles prefers-color-scheme,
+ * localStorage persistence and a pre-hydration script to prevent a flash of the
+ * wrong theme. So dark is keyed off :root.dark and we keep that machinery.
+ */
+
+:root,
+:root.light {
+  --ground: #eef1f4;
+  --surface: #ffffff;
+  --surface-2: #f7f9fa;
+  --ink: #101a22;
+  --ink-2: #4c5f6e;
+  --ink-3: #7c8d99;
+  --rule: #d3dbe1;
+  --rule-soft: #e4eaee;
+  --flow: #17607d;
+  --steer: #b0620b;
+  --flow-wash: #e6eff3;
+  --steer-wash: #f9efe0;
+  --series-llm: #eb6834;
+  --series-sr: #1baf7a;
+  --series-exh: #4a3aa7;
+  --stat-good: #0ca30c;
+  --stat-warn: #fab219;
+  --stat-crit: #d03b3b;
+  --seq-100: #cde2fb;
+  --seq-250: #86b6ef;
+  --seq-400: #3987e5;
+  --seq-550: #1c5cab;
+  --seq-700: #0d366b;
+  --font-display: ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif;
+  --font-body: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, ui-serif, serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --shadow: 0 1px 2px rgba(16, 26, 34, 0.06), 0 8px 24px -16px rgba(16, 26, 34, 0.18);
+  --pad: 13px;
+}
+
+:root.dark {
+  --ground: #0c1318;
+  --surface: #131e26;
+  --surface-2: #182530;
+  --ink: #e4ebf0;
+  --ink-2: #a3b4c0;
+  --ink-3: #78899a;
+  --rule: #24333e;
+  --rule-soft: #1c2a34;
+  --flow: #62b4cf;
+  --steer: #e6a044;
+  --flow-wash: #13272f;
+  --steer-wash: #2a2015;
+  --series-llm: #d95926;
+  --series-sr: #199e70;
+  --series-exh: #9085e9;
+  --seq-100: #0d366b;
+  --seq-250: #184f95;
+  --seq-400: #2a78d6;
+  --seq-550: #6da7ec;
+  --seq-700: #cde2fb;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px -16px rgba(0, 0, 0, 0.7);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: var(--flow);
+  text-underline-offset: 2px;
+}
+
+a:hover {
+  color: var(--steer);
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+}
+
+input[type="range"] {
+  accent-color: var(--steer);
+  height: 18px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--steer);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+@keyframes wcw-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes wcw-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
