@@ -10,10 +10,12 @@ from __future__ import annotations
 import pytest
 
 from agentic_wind_farm.infrastructure.stub_advisor import ForcedOutcome
+from agentic_wind_farm.interface.web.engine import HAS_GROQ_CREDENTIALS
 from agentic_wind_farm.interface.web.state import (
     AdvisorState,
     SearchState,
     WorkbenchState,
+    unavailable_advisor_message,
 )
 
 
@@ -69,14 +71,37 @@ def test_forcing_unavailable_hides_the_control_entirely(
     assert advisor.is_unavailable
 
 
-def test_the_unavailable_message_is_accurate_about_this_machine(
+def test_with_no_key_the_message_says_how_to_get_one() -> None:
+    assert "console.groq.com/keys" in unavailable_advisor_message(has_credentials=False)
+
+
+def test_with_a_key_present_the_message_blames_the_scaffolding_row() -> None:
+    """Because that is the only thing it can be.
+
+    Telling someone who has a key that they need a key would send them looking for
+    a problem that is not there.
+    """
+    message = unavailable_advisor_message(has_credentials=True)
+
+    assert "forced from the" in message
+    assert "console.groq.com" not in message
+
+
+def test_the_panel_reports_whichever_situation_this_machine_is_in(
     advisor: AdvisorState,
 ) -> None:
-    """A key *is* present in this environment, so a message about a missing key
-    would be false. The panel says which situation it is actually in."""
+    """Asserted by delegation rather than by content.
+
+    An earlier version of this test asserted the "a key is present" wording, which
+    passed on a development machine with a configured key and failed in CI, where
+    there is none. The wording is env-dependent by design; that it follows the
+    environment is what can actually be checked everywhere.
+    """
     advisor.force_outcome(ForcedOutcome.UNAVAILABLE.value)
 
-    assert "forced from the" in advisor.unavailable_detail
+    assert advisor.unavailable_detail == unavailable_advisor_message(
+        HAS_GROQ_CREDENTIALS
+    )
 
 
 @pytest.mark.parametrize("outcome", list(ForcedOutcome))

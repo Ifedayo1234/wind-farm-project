@@ -36,7 +36,6 @@ from agentic_wind_farm.domain.models import (
     YawSettings,
 )
 from agentic_wind_farm.infrastructure.analytic_simulator import CUT_IN_MS, CUT_OUT_MS
-from agentic_wind_farm.infrastructure.config import get_settings
 from agentic_wind_farm.infrastructure.groq_advisor import GroqAdvisorError
 from agentic_wind_farm.infrastructure.stub_advisor import (
     STUB_MODEL_NAME,
@@ -48,6 +47,7 @@ from agentic_wind_farm.interface.web import geometry
 from agentic_wind_farm.interface.web import tokens as tk
 from agentic_wind_farm.interface.web.engine import (
     DEFAULT_CONSTRAINTS,
+    HAS_GROQ_CREDENTIALS,
     MAX_TURBINES,
     ROTOR_DIAMETER,
     SEARCH_CANDIDATE_CEILING,
@@ -1317,6 +1317,26 @@ _TICK_S = 0.25
 _ADVISOR_STAGES_BUSY = ("thinking", "correcting")
 
 
+def unavailable_advisor_message(has_credentials: bool) -> str:
+    """What to say when the advisor cannot be reached.
+
+    A pure function rather than a branch inside the computed var, so both wordings
+    are reachable in a test on any machine. The two situations are genuinely
+    different and a single message would be false in one of them: with no key the
+    reader needs to know how to get one, and with a key present the state can only
+    have come from the scaffolding row.
+    """
+    if has_credentials:
+        return (
+            "A key is present, so this state is being forced from the "
+            "scaffolding row below. Clear it to use the advisor again."
+        )
+    return (
+        "Get a key at console.groq.com/keys and export it before launching. "
+        "Everything else in the workbench works without it."
+    )
+
+
 class AdvisorState(WorkbenchState):
     """The LLM advisor panel: a recommendation, and how good it actually was.
 
@@ -1374,15 +1394,7 @@ class AdvisorState(WorkbenchState):
     @rx.var(cache=True)
     def unavailable_detail(self) -> str:
         """Accurate about *this* machine rather than generically apologetic."""
-        if get_settings().has_groq_credentials:
-            return (
-                "A key is present, so this state is being forced from the "
-                "scaffolding row below. Clear it to use the advisor again."
-            )
-        return (
-            "Get a key at console.groq.com/keys and export it before launching. "
-            "Everything else in the workbench works without it."
-        )
+        return unavailable_advisor_message(HAS_GROQ_CREDENTIALS)
 
     @rx.var(cache=True)
     def ask_label(self) -> str:

@@ -25,8 +25,22 @@ from agentic_wind_farm.infrastructure.analytic_simulator import (
     ROTOR_DIAMETER_M,
     AnalyticWakeSimulator,
 )
+from agentic_wind_farm.infrastructure.config import get_settings
 
 simulator: WakeSimulator = AnalyticWakeSimulator()
+
+HAS_GROQ_CREDENTIALS: bool = get_settings().has_groq_credentials
+"""Whether a Groq key is configured, read once when this module is imported.
+
+Read here rather than inside a computed var. Settings are fixed for the life of
+the process, and a *cached* var reaching for a global singleton would depend on
+something Reflex's dependency tracker cannot see -- so it would never invalidate
+if that ever stopped being true. Reading it once, in the module that already holds
+the process-lifetime configuration, makes the dependency explicit.
+
+Note this is only used to word a message accurately. The stand-in advisor needs no
+key at all, so nothing about the workbench is gated on it.
+"""
 
 # Also exposed with its concrete type, for the two call sites that need the
 # richer results the protocol does not promise: the per-turbine wake-only loss,
@@ -56,6 +70,7 @@ ROTOR_DIAMETER = ROTOR_DIAMETER_M
 # interface-side -- they cannot reach in here.
 __all__ = [
     "DEFAULT_CONSTRAINTS",
+    "HAS_GROQ_CREDENTIALS",
     "MAX_TURBINES",
     "ROTOR_DIAMETER",
     "SEARCH_CANDIDATE_CEILING",
