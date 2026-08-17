@@ -57,7 +57,7 @@ def _placeholder(title: str, note: str) -> rx.Component:
 
 def workbench() -> rx.Component:
     return rx.el.div(
-        header("/"),
+        header(),
         # Arrow-key yaw nudging, registered on the window so it works without the
         # user having to find something to focus first.
         rx.window_event_listener(on_key_down=WorkbenchState.nudge_selected_yaw),

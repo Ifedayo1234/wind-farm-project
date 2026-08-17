@@ -229,3 +229,8 @@ reflex.lock/
 assets/external/
 uploaded_files/
 *.db
+
+# Logfire
+#   Written by the CLI when a project is created or authenticated from here, and
+#   it holds a write token. The token belongs in .env, which is already ignored.
+.logfire/

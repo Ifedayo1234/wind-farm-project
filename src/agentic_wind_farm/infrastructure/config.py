@@ -39,9 +39,27 @@ class Settings(BaseSettings):
 
     floris_config: Path = DEFAULT_FLORIS_CONFIG
 
+    logfire_token: SecretStr = SecretStr("")
+    logfire_environment: str = "development"
+    logfire_console: bool = False
+    """Print agent traces to the terminal as well.
+
+    The one way to read a trace without a Logfire account. Off by default because
+    it interleaves with the CLI's own output and the dev server's logs.
+    """
+
     @property
     def has_groq_credentials(self) -> bool:
         return bool(self.groq_api_key.get_secret_value().strip())
+
+    @property
+    def has_logfire_credentials(self) -> bool:
+        """Whether traces will actually be sent anywhere.
+
+        Unlike the Groq key, nothing is gated on this: without it the
+        instrumentation is simply inert.
+        """
+        return bool(self.logfire_token.get_secret_value().strip())
 
     def require_groq_api_key(self) -> str:
         """Return the API key, or explain precisely what is missing."""

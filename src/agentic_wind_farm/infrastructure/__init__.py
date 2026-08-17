@@ -35,6 +35,7 @@ if TYPE_CHECKING:  # pragma: no cover - for type checkers and IDEs only
         GroqAdvisorError,
         GroqYawAdvisor,
     )
+    from agentic_wind_farm.infrastructure.telemetry import configure_telemetry
 
 _EXPORTS: dict[str, str] = {
     "AnalyticWakeSimulator": "analytic_simulator",
@@ -44,6 +45,7 @@ _EXPORTS: dict[str, str] = {
     "GroqYawAdvisor": "groq_advisor",
     "MissingCredentialsError": "config",
     "Settings": "config",
+    "configure_telemetry": "telemetry",
     "get_settings": "config",
 }
 
@@ -55,6 +57,7 @@ __all__ = [
     "GroqYawAdvisor",
     "MissingCredentialsError",
     "Settings",
+    "configure_telemetry",
     "get_settings",
 ]
 

@@ -36,6 +36,7 @@ from agentic_wind_farm.infrastructure.groq_advisor import (
     GroqAdvisorError,
     GroqYawAdvisor,
 )
+from agentic_wind_farm.infrastructure.telemetry import configure_telemetry
 
 # The two-turbine validation case: 500 m apart, roughly four rotor diameters,
 # close enough that the downstream machine sits squarely in the wake.
@@ -134,6 +135,10 @@ def _add_common_arguments(parser: argparse.ArgumentParser) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+
+    # The command line's composition root, so this is where telemetry is switched
+    # on. Inert without a LOGFIRE_TOKEN, and never reached from the test suite.
+    configure_telemetry()
 
     layout = FarmLayout(x=tuple(args.layout_x), y=tuple(args.layout_y))
     conditions = AtmosphericConditions(

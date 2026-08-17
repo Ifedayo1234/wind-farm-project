@@ -16,6 +16,8 @@ before any gain is reported, so an advisor cannot misreport a result.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from pydantic import BaseModel, Field
@@ -53,7 +55,10 @@ misaligning it only costs power.
 usually to yaw whichever turbine is upstream of them.
 - Never propose an angle outside the stated yaw limits. They are a structural \
 limit on the machine, not a preference.
-- Return exactly one angle per turbine, in turbine index order."""
+- Return exactly one angle per turbine, in turbine index order.
+- State how much you expect total farm power to change, as a percentage. This \
+is your own estimate; it is reported beside the simulated result, not in place \
+of it."""
 
 
 class YawProposal(BaseModel):
@@ -82,6 +87,14 @@ class YawProposal(BaseModel):
         default="",
         description="Two or three sentences justifying the recommendation.",
     )
+    expected_gain_percent: float | None = Field(
+        default=None,
+        description=(
+            "Your own estimate of the change in total farm power, as a "
+            "percentage of the current output. Positive for a gain. Leave it "
+            "out rather than guessing if you have no basis for a figure."
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -94,6 +107,16 @@ class AdvisorContext:
 
     n_turbines: int
     constraints: YawConstraints
+    on_retry: Callable[[str], None] | None = None
+    """Called with the reason whenever an answer is rejected and asked for again.
+
+    A correction is otherwise invisible: it happens inside the agent's own loop
+    and the caller only ever sees the answer that finally passed. The workbench
+    shows it as a stage, so the validator has to be able to say it is happening
+    while it happens. Run-scoped, hence a dependency rather than a constructor
+    argument -- and it is called from whichever thread the agent runs on, so an
+    implementation must not do anything that assumes an event loop.
+    """
 
 
 class GroqAdvisorError(RuntimeError):
@@ -112,9 +135,16 @@ def _validate_proposal(
     turn an inadmissible recommendation into the optimal one and flatter the
     advisor's score.
     """
+
+    def reject(reason: str) -> ModelRetry:
+        """Announce the correction, then describe it to the model."""
+        if ctx.deps.on_retry is not None:
+            ctx.deps.on_retry(reason)
+        return ModelRetry(reason)
+
     expected = ctx.deps.n_turbines
     if len(proposal.yaw_angles) != expected:
-        raise ModelRetry(
+        raise reject(
             f"You returned {len(proposal.yaw_angles)} yaw angles but the farm "
             f"has {expected} turbines. Return exactly one angle per turbine, "
             f"in turbine index order."
@@ -127,7 +157,7 @@ def _validate_proposal(
         if angle < limits.min_deg or angle > limits.max_deg
     ]
     if out_of_range:
-        raise ModelRetry(
+        raise reject(
             f"These angles are outside the permitted yaw range "
             f"{limits.min_deg:.1f} to {limits.max_deg:.1f} degrees: "
             f"{out_of_range}. Revise them to lie within the range."
@@ -156,6 +186,7 @@ def _to_recommendation(
         expected_objective=proposal.expected_objective,
         rationale=proposal.rationale,
         source="llm",
+        expected_gain_percent=proposal.expected_gain_percent,
     )
 
 
@@ -196,6 +227,11 @@ class GroqYawAdvisor:
         """The underlying agent, exposed so tests can override its model."""
         return self._agent
 
+    @property
+    def model_name(self) -> str:
+        """The model as configured, for the interface to name."""
+        return self._settings.groq_model
+
     def _build_model(self) -> Model:
         return GroqModel(
             self._settings.groq_model,
@@ -204,17 +240,70 @@ class GroqYawAdvisor:
             ),
         )
 
-    def recommend(self, observation: FarmObservation) -> YawRecommendation:
-        """Ask the model for a yaw configuration and validate what comes back."""
-        context = AdvisorContext(
+    def recommend(
+        self,
+        observation: FarmObservation,
+        *,
+        on_retry: Callable[[str], None] | None = None,
+    ) -> YawRecommendation:
+        """Ask the model for a yaw configuration and validate what comes back.
+
+        Args:
+            observation: the farm state to advise on.
+            on_retry: called with the reason each time an answer is rejected and
+                asked for again. Keyword-only and optional, so this still
+                satisfies the :class:`~agentic_wind_farm.domain.ports.YawAdvisor`
+                port; callers that do not report progress need not know it exists.
+        """
+        with self._as_advisor_error():
+            result = self._agent.run_sync(
+                self.build_prompt(observation), deps=self._context(observation, on_retry)
+            )
+        return _to_recommendation(result.output, observation)
+
+    async def recommend_async(
+        self,
+        observation: FarmObservation,
+        *,
+        on_retry: Callable[[str], None] | None = None,
+    ) -> YawRecommendation:
+        """The same question, awaited rather than blocked on.
+
+        Identical in every respect that matters -- same prompt, same output
+        validator, same retry budget, same error translation -- because it is the
+        same agent. It exists because the sweep asks dozens of these at once, and
+        dozens of blocked threads is the wrong way to wait on a network.
+
+        :meth:`recommend` stays the port-conforming entry point; this is for
+        callers that already have an event loop and want to overlap the waiting.
+        """
+        with self._as_advisor_error():
+            result = await self._agent.run(
+                self.build_prompt(observation), deps=self._context(observation, on_retry)
+            )
+        return _to_recommendation(result.output, observation)
+
+    def _context(
+        self,
+        observation: FarmObservation,
+        on_retry: Callable[[str], None] | None,
+    ) -> AdvisorContext:
+        return AdvisorContext(
             n_turbines=observation.layout.n_turbines,
             constraints=self._constraints,
+            on_retry=on_retry,
         )
 
+    @contextmanager
+    def _as_advisor_error(self) -> Iterator[None]:
+        """Translate Pydantic AI's failures into this port's own.
+
+        A plain context manager rather than two copies of the same ``except``
+        block, and it works unchanged around an ``await``: the exception
+        propagates out of the ``with`` body either way.
+        """
         try:
-            result = self._agent.run_sync(
-                self.build_prompt(observation), deps=context
-            )
+            yield
         except UnexpectedModelBehavior as error:
             raise GroqAdvisorError(
                 f"Groq did not return a valid recommendation within "
@@ -222,8 +311,6 @@ class GroqYawAdvisor:
             ) from error
         except ModelAPIError as error:
             raise GroqAdvisorError(f"Groq API call failed: {error}") from error
-
-        return _to_recommendation(result.output, observation)
 
     @staticmethod
     def build_prompt(observation: FarmObservation) -> str:

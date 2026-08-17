@@ -13,7 +13,7 @@ dependencies = [
     "matplotlib",
     "numpy",
     "pydantic",
-    "pydantic-ai-slim[groq]>=2.27.0",
+    "pydantic-ai-slim[groq,logfire]>=2.27.0",
     "pydantic-settings",
     "reflex>=0.9.8",
 ]

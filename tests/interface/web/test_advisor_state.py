@@ -1,6 +1,11 @@
 """The advisor panel: six states, and the scorecard that gives the project its answer.
 
-The staged timing is not tested -- it is two sleeps and a counter inside a
+The panel runs the real ``GroqYawAdvisor``; only the model behind it is scripted,
+via Pydantic AI's ``FunctionModel``. So these tests exercise the same prompt, the
+same output validation and the same retry path the live workbench does, with no
+key and no network.
+
+The elapsed counter is not tested -- it is a sleep and a subtraction inside a
 background task. What is tested is every state the panel can be in, and the
 scorecard arithmetic, because that number is the research result.
 """
@@ -9,7 +14,8 @@ from __future__ import annotations
 
 import pytest
 
-from agentic_wind_farm.infrastructure.stub_advisor import ForcedOutcome
+from agentic_wind_farm.infrastructure.groq_advisor import GroqAdvisorError
+from agentic_wind_farm.interface.web import engine
 from agentic_wind_farm.interface.web.engine import HAS_GROQ_CREDENTIALS
 from agentic_wind_farm.interface.web.state import (
     AdvisorState,
@@ -20,10 +26,13 @@ from agentic_wind_farm.interface.web.state import (
 
 
 def _ask(advisor: AdvisorState, *, corrected: bool = False, round_trip: float = 3.2):
-    """Do what the background handler does once the waiting is over."""
+    """Do what the background handler does once the model has answered."""
     plan = advisor._advisor_plan()
     assert plan is not None
-    advisor._record_recommendation(plan["recommend"](), round_trip, corrected)
+    recommendation = plan["recommend"]()
+    advisor._record_recommendation(
+        recommendation, round_trip, corrected or plan["corrected"].is_set()
+    )
 
 
 def _run_reference(search: SearchState) -> None:
@@ -47,9 +56,14 @@ def test_it_starts_idle_and_invites_a_question(advisor: AdvisorState) -> None:
     assert not advisor.has_failed
 
 
-def test_the_model_is_labelled_as_simulated(advisor: AdvisorState) -> None:
-    """The panel must not imply a real model answered."""
-    assert "simulated" in advisor.model_name
+def test_the_panel_names_the_model_that_will_answer(advisor: AdvisorState) -> None:
+    """A real model answers now, so the panel names it rather than a stand-in.
+
+    Asserted by delegation: the configured model is environment-dependent, and
+    that the panel follows the configuration is what holds on every machine.
+    """
+    assert advisor.model_name == engine.ADVISOR_NAME
+    assert "simulated" not in advisor.model_name
 
 
 def test_a_second_question_offers_to_ask_again(
@@ -62,33 +76,38 @@ def test_a_second_question_offers_to_ask_again(
     assert advisor.ask_label == "Ask again"
 
 
-def test_forcing_unavailable_hides_the_control_entirely(
-    advisor: AdvisorState,
+def test_without_an_advisor_the_control_is_hidden_entirely(
+    monkeypatch, advisor: AdvisorState
 ) -> None:
-    """A button that cannot work is worse than no button."""
-    advisor.force_outcome(ForcedOutcome.UNAVAILABLE.value)
+    """A button that cannot work is worse than no button.
+
+    With no key there is no advisor, and the panel offers nothing to press rather
+    than failing on the press.
+    """
+    monkeypatch.setattr(engine, "advisor", None)
 
     assert advisor.is_unavailable
+    assert advisor._advisor_plan() is None
 
 
 def test_with_no_key_the_message_says_how_to_get_one() -> None:
     assert "console.groq.com/keys" in unavailable_advisor_message(has_credentials=False)
 
 
-def test_with_a_key_present_the_message_blames_the_scaffolding_row() -> None:
-    """Because that is the only thing it can be.
+def test_with_a_key_present_the_message_blames_the_configuration() -> None:
+    """Because the key is not what is missing.
 
     Telling someone who has a key that they need a key would send them looking for
     a problem that is not there.
     """
     message = unavailable_advisor_message(has_credentials=True)
 
-    assert "forced from the" in message
+    assert "GROQ_MODEL" in message
     assert "console.groq.com" not in message
 
 
 def test_the_panel_reports_whichever_situation_this_machine_is_in(
-    advisor: AdvisorState,
+    monkeypatch, advisor: AdvisorState
 ) -> None:
     """Asserted by delegation rather than by content.
 
@@ -97,37 +116,11 @@ def test_the_panel_reports_whichever_situation_this_machine_is_in(
     there is none. The wording is env-dependent by design; that it follows the
     environment is what can actually be checked everywhere.
     """
-    advisor.force_outcome(ForcedOutcome.UNAVAILABLE.value)
+    monkeypatch.setattr(engine, "advisor", None)
 
     assert advisor.unavailable_detail == unavailable_advisor_message(
         HAS_GROQ_CREDENTIALS
     )
-
-
-@pytest.mark.parametrize("outcome", list(ForcedOutcome))
-def test_every_outcome_is_reachable_from_the_scaffolding_row(
-    advisor: AdvisorState, outcome: ForcedOutcome
-) -> None:
-    """Three of the six states would otherwise be undesignable: "correcting"
-    appears about a quarter of the time and "failed" essentially never."""
-    advisor.force_outcome(outcome.value)
-
-    assert advisor.forced_outcome == outcome.value
-    assert [o["value"] for o in advisor.force_options] == [o.value for o in ForcedOutcome]
-
-
-def test_changing_the_forced_outcome_discards_the_last_result(
-    workbench: WorkbenchState, advisor: AdvisorState
-) -> None:
-    """Leaving a success on screen while "failed" is selected misrepresents both."""
-    workbench.step_index = 1
-    _ask(advisor)
-    assert advisor.has_recommendation
-
-    advisor.force_outcome(ForcedOutcome.FAILED.value)
-
-    assert not advisor.has_recommendation
-    assert advisor.result_angles == ""
 
 
 def test_the_thinking_stage_explains_a_correction(advisor: AdvisorState) -> None:
@@ -181,14 +174,33 @@ def test_the_models_claim_is_shown_as_a_claim(
     """A model's confidence in its answer is not evidence about the answer.
 
     Collapsing the two would launder an assertion into a result, so the panel
-    prints both and says which is which.
+    prints both and says which is which. The model claimed 5.2 per cent; the wake
+    model measured 3.01, and both are on screen.
     """
     workbench.step_index = 1
     _ask(advisor)
 
+    assert advisor.has_claim
+    assert advisor.result_claim == "+5.2%"
+    assert advisor.result_gain == "+3.01%"
     assert "not measured" in advisor.claim_note
     assert "from the wake model" in advisor.claim_note
-    assert float(advisor.result_claim.rstrip("%").lstrip("+")) > 3.01
+
+
+def test_a_model_that_claims_nothing_is_not_given_words(
+    workbench: WorkbenchState,
+    advisor: AdvisorState,
+    install_advisor,
+    proposal,
+) -> None:
+    """Absent is not zero, and the panel drops the row rather than inventing one."""
+    install_advisor(proposal([25.0, 0.0]))
+    workbench.step_index = 1
+
+    _ask(advisor)
+
+    assert not advisor.has_claim
+    assert advisor.result_claim == ""
 
 
 def test_a_corrected_round_trip_says_so(
@@ -199,6 +211,52 @@ def test_a_corrected_round_trip_says_so(
     _ask(advisor, corrected=True, round_trip=5.4)
 
     assert advisor.result_round_trip == "5.40 s (incl. correction)"
+
+
+def test_an_inadmissible_angle_is_corrected_and_reported_as_such(
+    workbench: WorkbenchState,
+    advisor: AdvisorState,
+    install_advisor,
+    proposal,
+) -> None:
+    """The correcting stage is a real retry, not a timer.
+
+    The model proposes 85 degrees, the output validator refuses it, and the panel
+    learns about the correction while it is happening -- then says the round trip
+    included one.
+    """
+    install_advisor(proposal([85.0, 0.0]), proposal([25.0, 0.0]))
+    workbench.step_index = 1
+
+    plan = advisor._advisor_plan()
+    assert plan is not None
+    assert not plan["corrected"].is_set(), "nothing to report before the call"
+
+    recommendation = plan["recommend"]()
+
+    assert plan["corrected"].is_set()
+    assert recommendation.yaw.angles == (25.0, 0.0)
+
+    advisor._record_recommendation(recommendation, 5.4, plan["corrected"].is_set())
+    assert advisor.result_round_trip == "5.40 s (incl. correction)"
+    assert advisor.result_corrected
+
+
+def test_a_model_that_never_answers_admissibly_fails_the_panel(
+    workbench: WorkbenchState,
+    advisor: AdvisorState,
+    install_advisor,
+    proposal,
+) -> None:
+    """The failure path is the advisor's own exception, reaching the handler."""
+    install_advisor(proposal([85.0, 0.0]), proposal([90.0, 0.0]))
+    workbench.step_index = 1
+
+    plan = advisor._advisor_plan()
+    assert plan is not None
+
+    with pytest.raises(GroqAdvisorError):
+        plan["recommend"]()
 
 
 def test_applying_the_recommendation_moves_the_farm_onto_it(
@@ -334,10 +392,15 @@ def test_an_advisor_that_loses_power_is_marked_as_not_beating_the_baseline(
 
 
 def test_capturing_nothing_available_counts_as_a_full_pass(
-    workbench: WorkbenchState, search: SearchState, advisor: AdvisorState
+    workbench: WorkbenchState,
+    search: SearchState,
+    advisor: AdvisorState,
+    install_advisor,
+    proposal,
 ) -> None:
     """Side on to the flow there is no gain to capture, so leaving the rotors
     alone is the right answer and should not score as a failure."""
+    install_advisor(proposal([0.0, 0.0], target_turbines=[]))
     workbench.load_layout([(0.0, 0.0), (0.0, 500.0)], [0])
     workbench.step_index = 1
     _ask(advisor)

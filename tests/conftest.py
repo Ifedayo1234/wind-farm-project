@@ -96,3 +96,60 @@ def conditions() -> AtmosphericConditions:
     return AtmosphericConditions(
         wind_speed=8.0, wind_direction=270.0, turbulence_intensity=0.06
     )
+
+
+# ---------------------------------------------------------------------------
+# Driving the real advisor without a key or a network
+# ---------------------------------------------------------------------------
+#
+# Pydantic AI's FunctionModel stands in for the LLM and returns whatever the test
+# dictates, so schema enforcement, output validation and retry behaviour are all
+# exercised for real. Shared from here because the web tests need it too: the
+# workbench advisor panel now runs the genuine GroqYawAdvisor, and the only thing
+# a test replaces is the model behind it.
+#
+# The pydantic_ai imports are deferred into the fixture bodies so that the domain
+# and application suites, which have no use for them, do not pay to load them.
+
+
+@pytest.fixture
+def proposal():
+    """Factory for one well-formed answer from the model."""
+
+    def build(angles: list[float], **extra) -> dict:
+        payload = {
+            "yaw_angles": angles,
+            "target_turbines": extra.get("target_turbines", [0]),
+            "expected_objective": extra.get("expected_objective", "More power."),
+            "rationale": extra.get("rationale", "Deflect the wake."),
+        }
+        if "expected_gain_percent" in extra:
+            payload["expected_gain_percent"] = extra["expected_gain_percent"]
+        return payload
+
+    return build
+
+
+@pytest.fixture
+def scripted_model():
+    """Factory for a model that returns each proposal in turn on successive attempts."""
+    from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    def build(*proposals: dict) -> FunctionModel:
+        replies = list(proposals)
+        seen: list[list[ModelMessage]] = []
+        seen_info: list[AgentInfo] = []
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            seen.append(messages)
+            seen_info.append(info)
+            payload = replies.pop(0) if replies else proposals[-1]
+            return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, payload)])
+
+        model = FunctionModel(respond)
+        model.seen_messages = seen  # type: ignore[attr-defined]
+        model.seen_info = seen_info  # type: ignore[attr-defined]
+        return model
+
+    return build

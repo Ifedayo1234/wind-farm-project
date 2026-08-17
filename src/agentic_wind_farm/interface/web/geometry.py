@@ -13,7 +13,7 @@ forgetting that. :class:`Axis` handles it by simply taking ``start`` below
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 
@@ -121,34 +121,3 @@ def label_placement(view_x: float, view_y: float) -> tuple[str, str, str]:
     anchor_y = max(top + 8.0, view_y - 11.0)
     transform = "translate(-100%,-50%)" if flip else "translate(0,-50%)"
     return to_percent(anchor_x, view_w), to_percent(anchor_y, view_h), transform
-
-
-# --------------------------------------------------------------------------
-# The sweep chart
-# --------------------------------------------------------------------------
-
-SWEEP_VIEW = (960.0, 282.0)
-SWEEP_PLOT = (52.0, 944.0, 16.0, 262.0)
-
-
-def sweep_axes(
-    condition_lo: float, condition_hi: float, gain_lo: float, gain_hi: float
-) -> tuple[Axis, Axis]:
-    left, right, top, bottom = SWEEP_PLOT
-    return (
-        Axis(lo=condition_lo, hi=condition_hi, start=left, end=right),
-        Axis(lo=gain_lo, hi=gain_hi, start=bottom, end=top),
-    )
-
-
-def series_within(values: Sequence[float], *, include_zero: bool = True) -> tuple[float, float]:
-    """The data range a set of series spans, optionally forced to include zero.
-
-    The sweep chart's zero line is the aligned baseline, so it has to be on the
-    chart even when every advisor beat it -- otherwise "gain over baseline" is
-    drawn without the baseline.
-    """
-    pool = list(values) + ([0.0] if include_zero else [])
-    if not pool:
-        return 0.0, 1.0
-    return min(pool), max(pool)
