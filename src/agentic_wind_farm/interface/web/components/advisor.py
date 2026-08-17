@@ -270,16 +270,19 @@ def _result() -> rx.Component:
         rx.el.p(AdvisorState.result_objective, style={**_BODY, "color": tk.INK_2}),
         rx.el.p("Rationale", style=_SECTION_LABEL),
         rx.el.p(AdvisorState.result_rationale, style={**_BODY, "color": tk.INK, "margin": "0 0 4px"}),
-        # The claim, marked as a claim.
-        rx.el.p(
-            AdvisorState.claim_note,
-            style={
-                "margin": "0 0 10px",
-                "fontFamily": tk.FONT_MONO,
-                "fontSize": "10px",
-                "lineHeight": "1.4",
-                "color": tk.INK_3,
-            },
+        # The claim, marked as a claim -- and absent when the model made none.
+        rx.cond(
+            AdvisorState.has_claim,
+            rx.el.p(
+                AdvisorState.claim_note,
+                style={
+                    "margin": "0 0 10px",
+                    "fontFamily": tk.FONT_MONO,
+                    "fontSize": "10px",
+                    "lineHeight": "1.4",
+                    "color": tk.INK_3,
+                },
+            ),
         ),
         _scorecard(),
         rx.el.div(
@@ -318,45 +321,6 @@ _QUIET_BUTTON = {
     "fontFamily": tk.FONT_DISPLAY,
     "fontSize": "11.5px",
 }
-
-
-def _force_row() -> rx.Component:
-    """Labelled as scaffolding, because it is.
-
-    Without it, "correcting" shows up about a quarter of the time and "failed"
-    essentially never, so three of the six states would be undesignable.
-    """
-    return rx.el.div(
-        rx.el.p(
-            "Prototype scaffolding · force outcome",
-            style={**_SECTION_LABEL, "fontSize": "9.5px", "margin": "0 0 5px"},
-        ),
-        rx.el.div(
-            rx.foreach(AdvisorState.force_options, _force_button),
-            style={"display": "flex", "flexWrap": "wrap", "gap": "4px"},
-        ),
-        style={
-            "marginTop": "11px",
-            "paddingTop": "8px",
-            "borderTop": f"1px dashed {tk.RULE}",
-        },
-    )
-
-
-def _force_button(option: rx.Var) -> rx.Component:
-    return rx.el.button(
-        option["label"],
-        on_click=AdvisorState.force_outcome(option["value"]),
-        style={
-            "border": f"1px solid {option['border']}",
-            "background": option["background"],
-            "color": option["colour"],
-            "borderRadius": "3px",
-            "padding": "2px 7px",
-            "fontFamily": tk.FONT_MONO,
-            "fontSize": "10px",
-        },
-    )
 
 
 def advisor() -> rx.Component:
@@ -409,5 +373,4 @@ def advisor() -> rx.Component:
                 rx.cond(AdvisorState.has_recommendation, _result()),
             ),
         ),
-        _force_row(),
     )

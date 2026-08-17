@@ -13,14 +13,14 @@ sort position silently shifts. An id can.
 
 **Panels are substates.** Reflex compiles one React context per state class, so a
 delta only re-renders the panels whose vars actually changed. Moving a slider
-touches the canvas, curve, summary and table, and leaves the advisor, search,
-history and sweep panels alone.
+touches the canvas, curve, summary and table, and leaves the advisor, search and
+history panels alone.
 """
 
 from __future__ import annotations
 
 import asyncio
-import random
+import threading
 import time
 from dataclasses import dataclass, replace
 
@@ -37,13 +37,8 @@ from agentic_wind_farm.domain.models import (
 )
 from agentic_wind_farm.infrastructure.analytic_simulator import CUT_IN_MS, CUT_OUT_MS
 from agentic_wind_farm.infrastructure.groq_advisor import GroqAdvisorError
-from agentic_wind_farm.infrastructure.stub_advisor import (
-    STUB_MODEL_NAME,
-    ForcedOutcome,
-    StubYawAdvisor,
-)
+from agentic_wind_farm.interface.web import engine, geometry
 from agentic_wind_farm.interface.web import formats as fmt
-from agentic_wind_farm.interface.web import geometry
 from agentic_wind_farm.interface.web import tokens as tk
 from agentic_wind_farm.interface.web.engine import (
     DEFAULT_CONSTRAINTS,
@@ -55,15 +50,6 @@ from agentic_wind_farm.interface.web.engine import (
     best_candidate,
 )
 from agentic_wind_farm.interface.web.search import candidate_total, run_exhaustive
-from agentic_wind_farm.interface.web.sweep import (
-    DIRECTION_RANGE,
-    SPEED_RANGE,
-    SweepAxis,
-    SweepPoint,
-    axis_values,
-    run_sweep,
-)
-from agentic_wind_farm.interface.web.sweep import finding as sweep_finding
 
 # The domain requires a strictly positive turbulence intensity, but the design's
 # slider starts at zero. Clamp rather than reject: a zero-turbulence atmosphere
@@ -1305,14 +1291,12 @@ class SearchState(WorkbenchState):
         self.progress_note = ""
 
 
-# The design's simulated latency band, in seconds. Real Groq round trips for this
-# prompt measured in the same range, and the panel has to be legible at both ends:
-# a spinner that never appears is as untested as one that never stops.
-_THINKING_MIN_S = 1.2
-_THINKING_MAX_S = 4.4
-_FAILURE_AFTER_S = 2.6
-_CORRECTION_EXTRA_S = 1.1
 _TICK_S = 0.25
+"""How often the elapsed counter is refreshed while the model is being waited on.
+
+Ticked from inside the background task rather than by an interval-driven var,
+which would be a round trip per second per client.
+"""
 
 _ADVISOR_STAGES_BUSY = ("thinking", "correcting")
 
@@ -1323,13 +1307,13 @@ def unavailable_advisor_message(has_credentials: bool) -> str:
     A pure function rather than a branch inside the computed var, so both wordings
     are reachable in a test on any machine. The two situations are genuinely
     different and a single message would be false in one of them: with no key the
-    reader needs to know how to get one, and with a key present the state can only
-    have come from the scaffolding row.
+    reader needs to know how to get one, and with a key present the key is not the
+    problem and sending them to look for one would waste their time.
     """
     if has_credentials:
         return (
-            "A key is present, so this state is being forced from the "
-            "scaffolding row below. Clear it to use the advisor again."
+            "A key is present but the advisor could not be created. Check that "
+            "GROQ_MODEL names a model your key can reach, then restart."
         )
     return (
         "Get a key at console.groq.com/keys and export it before launching. "
@@ -1347,10 +1331,11 @@ class AdvisorState(WorkbenchState):
     Six states, and five of them matter as much as the successful one. An advisor
     that fails, stalls, or has to be corrected is telling you something about its
     reliability, and a prototype that only ever renders the happy path has not
-    been designed. The force-outcome row exists so all six are reachable.
+    been designed. Every one of them is now reached by the live model: waiting is
+    the real round trip, correcting is a real ``ModelRetry``, failing is a real
+    API error, and unavailable is a real missing key.
     """
 
-    forced_outcome: str = ForcedOutcome.NORMAL.value
     elapsed_s: float = 0.0
     cancel_advisor: bool = False
     failure_text: str = ""
@@ -1369,7 +1354,13 @@ class AdvisorState(WorkbenchState):
 
     @rx.var(cache=True)
     def is_unavailable(self) -> bool:
-        return self.forced_outcome == ForcedOutcome.UNAVAILABLE.value
+        """Whether there is an advisor to ask at all.
+
+        Reads a process-lifetime constant, for the reason ``engine`` gives about
+        ``HAS_GROQ_CREDENTIALS``: it cannot change while the app is running, so a
+        cached var depending on it will never need to invalidate.
+        """
+        return engine.advisor is None
 
     @rx.var(cache=True)
     def is_busy(self) -> bool:
@@ -1389,7 +1380,7 @@ class AdvisorState(WorkbenchState):
 
     @rx.var(cache=True)
     def model_name(self) -> str:
-        return STUB_MODEL_NAME
+        return engine.ADVISOR_NAME
 
     @rx.var(cache=True)
     def unavailable_detail(self) -> str:
@@ -1420,6 +1411,16 @@ class AdvisorState(WorkbenchState):
         return f"{fmt.f1(self.elapsed_s)} s"
 
     @rx.var(cache=True)
+    def has_claim(self) -> bool:
+        """Whether the model offered an estimate of its own.
+
+        It is asked for one but not required to give one, and a model that
+        declines has said something worth respecting. Printing an empty claim, or
+        a zero it never made, would put words in its mouth.
+        """
+        return bool(self.result_claim)
+
+    @rx.var(cache=True)
     def claim_note(self) -> str:
         """Names the difference between a claim and a measurement.
 
@@ -1430,21 +1431,6 @@ class AdvisorState(WorkbenchState):
             f"Model's own estimate: {self.result_claim} — not measured. "
             f"The figures above are from the wake model."
         )
-
-    @rx.var(cache=True)
-    def force_options(self) -> list[dict[str, str]]:
-        return [
-            {
-                "value": outcome.value,
-                "label": outcome.value,
-                "border": tk.STEER if self.forced_outcome == outcome.value else tk.RULE,
-                "background": (
-                    tk.STEER_WASH if self.forced_outcome == outcome.value else tk.SURFACE_2
-                ),
-                "colour": tk.STEER if self.forced_outcome == outcome.value else tk.INK_3,
-            }
-            for outcome in ForcedOutcome
-        ]
 
     # -------------------------------------------------------------- scorecard
 
@@ -1539,18 +1525,6 @@ class AdvisorState(WorkbenchState):
     # ---------------------------------------------------------------- handlers
 
     @rx.event
-    def force_outcome(self, outcome: str) -> None:
-        """Pick which outcome the next call produces, and clear the last one.
-
-        Leaving a successful result on screen while "failed" is selected would
-        misrepresent both.
-        """
-        self.forced_outcome = outcome
-        self.advisor_stage = "idle"
-        self.failure_text = ""
-        self.result_angles = ""
-
-    @rx.event
     def cancel_request(self) -> None:
         self.cancel_advisor = True
 
@@ -1572,12 +1546,13 @@ class AdvisorState(WorkbenchState):
 
     @rx.event(background=True)
     async def ask_advisor(self):
-        """Ask the advisor, showing the stages a real round trip goes through.
+        """Ask the model, reporting the stages of the round trip as they happen.
 
-        The latency is simulated here rather than inside the advisor, which stays
-        synchronous and port-conforming so the real ``GroqYawAdvisor`` can replace
-        it untouched. What is simulated is only *when* the answer arrives; the
-        answer itself, and every number reported from it, comes from the wake model.
+        The call is synchronous and blocking -- it is an HTTP request to Groq made
+        by a port-conforming advisor -- so it runs in a worker thread while this
+        task ticks the elapsed counter beside it. Nothing here is simulated: the
+        wait is the model's, the correcting stage is a real ``ModelRetry``, and
+        every number reported from the answer comes from the wake model.
         """
         async with self:
             if self.is_busy or self.is_unavailable:
@@ -1592,26 +1567,26 @@ class AdvisorState(WorkbenchState):
             self.result_angles = ""
 
         started = time.perf_counter()
-        wait_s: float = plan["wait_s"]
-        correct_at: float | None = plan["correct_at"]
+        corrected: threading.Event = plan["corrected"]
+        task = asyncio.create_task(rx.run_in_thread(plan["recommend"]))
 
-        # Tick the elapsed counter from inside this task rather than with an
-        # interval-driven var, which would be a round trip per second per client.
-        while True:
+        while not task.done():
             await asyncio.sleep(_TICK_S)
-            elapsed = time.perf_counter() - started
             async with self:
                 if self.cancel_advisor:
+                    # A blocking call in a worker thread cannot be interrupted, so
+                    # the request is abandoned rather than stopped: the thread runs
+                    # to completion and its answer is dropped. Retrieving the
+                    # eventual result keeps asyncio from warning about it.
+                    task.add_done_callback(lambda finished: finished.exception())
                     self._reset_advisor()
                     return
-                self.elapsed_s = elapsed
-                if correct_at is not None and elapsed >= correct_at and self.advisor_stage == "thinking":
+                self.elapsed_s = time.perf_counter() - started
+                if corrected.is_set() and self.advisor_stage == "thinking":
                     self.advisor_stage = "correcting"
-            if elapsed >= wait_s:
-                break
 
         try:
-            recommendation = await rx.run_in_thread(plan["recommend"])
+            recommendation = await task
         except GroqAdvisorError as error:
             async with self:
                 if self.cancel_advisor:
@@ -1630,15 +1605,20 @@ class AdvisorState(WorkbenchState):
                 self._reset_advisor()
                 return
             self._record_recommendation(
-                recommendation, time.perf_counter() - started, correct_at is not None
+                recommendation, time.perf_counter() - started, corrected.is_set()
             )
 
     def _advisor_plan(self) -> dict[str, object] | None:
-        """Freeze the inputs and the timing before the task lets go of the lock."""
-        if not self.turbines:
+        """Freeze the inputs before the task lets go of the lock.
+
+        The advisor is reached through the module rather than by an imported name
+        so that the seam stays substitutable: a test points ``engine.advisor`` at
+        a scripted model and the whole panel runs without a key or a network.
+        """
+        advisor = engine.advisor
+        if advisor is None or not self.turbines:
             return None
 
-        outcome = ForcedOutcome(self.forced_outcome)
         layout = self._layout()
         conditions = self._conditions()
         constraints = self._constraints()
@@ -1647,24 +1627,19 @@ class AdvisorState(WorkbenchState):
         if not indices:
             return None
 
-        advisor = StubYawAdvisor(analytic, constraints, adjustable=indices, outcome=outcome)
         evaluation = analytic.evaluate(layout, conditions, [self._yaw()])[0]
         observation = build_observation(layout, evaluation, constraints)
 
-        if outcome is ForcedOutcome.FAILED:
-            wait_s = _FAILURE_AFTER_S
-            correct_at = None
-        else:
-            wait_s = random.uniform(_THINKING_MIN_S, _THINKING_MAX_S)
-            correct_at = wait_s if advisor.will_correct() else None
-            if correct_at is not None:
-                wait_s += _CORRECTION_EXTRA_S
+        # Set from the advisor's worker thread and read from the event loop, which
+        # is the whole reason it is an Event rather than a flag: the correction
+        # has to be visible while the call is still in flight.
+        corrected = threading.Event()
 
         return {
-            "wait_s": wait_s,
-            "correct_at": correct_at,
-            "advisor": advisor,
-            "recommend": lambda: advisor.recommend(observation),
+            "corrected": corrected,
+            "recommend": lambda: advisor.recommend(
+                observation, on_retry=lambda _reason: corrected.set()
+            ),
         }
 
     def _reset_advisor(self) -> None:
@@ -1699,8 +1674,12 @@ class AdvisorState(WorkbenchState):
         )
         self.result_objective = recommendation.expected_objective
         self.result_rationale = recommendation.rationale
-        self.result_claim = fmt.signed_percent(
-            StubYawAdvisor(analytic, seed=None).overstated_claim_percent(gain_percent), 1
+        # The model's own figure, reported exactly as given and never in place of
+        # the measurement above. A model that offered none gets an empty string
+        # rather than a zero it did not claim.
+        claimed = recommendation.expected_gain_percent
+        self.result_claim = (
+            "" if claimed is None else fmt.signed_percent(claimed, 1)
         )
         self.result_corrected = corrected
         self.advisor_yaw = list(recommendation.yaw.angles)
@@ -1870,264 +1849,3 @@ class HistoryState(WorkbenchState):
         if self.reference_gain_percent <= 0.0:
             return 100.0 if self.advisor_gain_percent >= 0.0 else 0.0
         return self.advisor_gain_percent / self.reference_gain_percent * 100.0
-
-
-class SweepState(WorkbenchState):
-    """The second screen: advisor performance across a whole range of conditions.
-
-    One reading is an anecdote. This is where the instrument's question gets an
-    answer with a shape to it -- which directions steering is worth doing at, and
-    whether the model's shortfall is steady or concentrated somewhere.
-
-    The layout is held fixed and one condition is walked, because varying two at
-    once produces a surface nobody can read off a chart.
-    """
-
-    axis: str = SweepAxis.DIRECTION.value
-    running: bool = False
-    cancel_sweep: bool = False
-    progress: float = 0.0
-    points: list[SweepPoint] = rx.field(default_factory=list)
-
-    # ------------------------------------------------------------------- setup
-
-    @rx.var(cache=True)
-    def is_direction(self) -> bool:
-        return self.axis == SweepAxis.DIRECTION.value
-
-    @rx.var(cache=True)
-    def range_label(self) -> str:
-        if self.is_direction:
-            low, high, _ = DIRECTION_RANGE
-            return f"{low:.0f} – {high:.0f}{fmt.DEGREE_SIGN}"
-        low, high, _ = SPEED_RANGE
-        return f"{low:.1f} – {high:.1f} m/s"
-
-    @rx.var(cache=True)
-    def steps_label(self) -> str:
-        if self.is_direction:
-            _, _, step = DIRECTION_RANGE
-            return f"{len(axis_values(SweepAxis.DIRECTION))} × {step:.0f}{fmt.DEGREE_SIGN}"
-        _, _, step = SPEED_RANGE
-        return f"{len(axis_values(SweepAxis.SPEED))} × {step:.1f} m/s"
-
-    @rx.var(cache=True)
-    def layout_label(self) -> str:
-        return f"{len(self.turbines)} turbines"
-
-    @rx.var(cache=True)
-    def held_fixed_label(self) -> str:
-        """What is *not* varying, since that is half of what defines the result."""
-        turbulence = f"TI {fmt.fixed(self.turbulence, 3)}"
-        if self.is_direction:
-            return f"{fmt.f1(self.wind_speed)} m/s · {turbulence}"
-        return f"{fmt.f1(self.wind_direction)}{fmt.DEGREE_SIGN} · {turbulence}"
-
-    @rx.var(cache=True)
-    def axis_caption(self) -> str:
-        if self.is_direction:
-            return "wind direction (degrees the wind comes FROM)"
-        return "wind speed (m/s)"
-
-    @rx.var(cache=True)
-    def column_label(self) -> str:
-        return "Direction" if self.is_direction else "Speed"
-
-    @rx.var(cache=True)
-    def run_label(self) -> str:
-        return "Sweeping…" if self.running else "Run sweep"
-
-    @rx.var(cache=True)
-    def progress_note(self) -> str:
-        total = len(axis_values(SweepAxis(self.axis)))
-        return f"{len(self.points)} of {total} conditions solved"
-
-    @rx.var(cache=True)
-    def progress_percent(self) -> str:
-        return f"{min(100.0, max(0.0, self.progress * 100.0)):.1f}%"
-
-    @rx.var(cache=True)
-    def has_points(self) -> bool:
-        return bool(self.points)
-
-    # ------------------------------------------------------------------- chart
-
-    @rx.var(cache=True)
-    def _chart(self) -> dict[str, object]:
-        """Both series and the axis, mapped onto the chart's coordinates."""
-        if not self.points:
-            return {}
-
-        axis = SweepAxis(self.axis)
-        low, high, _ = DIRECTION_RANGE if axis is SweepAxis.DIRECTION else SPEED_RANGE
-        gains = [p.reference_gain_percent for p in self.points] + [
-            p.advisor_gain_percent for p in self.points
-        ]
-        # Zero has to be on the chart: the series measure gain *over* the aligned
-        # baseline, and drawing them without it would leave the reader nothing to
-        # judge against.
-        gain_low, gain_high = geometry.series_within(gains, include_zero=True)
-        padded_low, padded_high = geometry.pad_range(gain_low, gain_high, fraction=0.15, minimum_span=0.8)
-        x_axis, y_axis = geometry.sweep_axes(low, high, padded_low, padded_high)
-
-        return {
-            "reference": geometry.polyline_points(
-                (x_axis.to_view(p.value), y_axis.to_view(p.reference_gain_percent))
-                for p in self.points
-            ),
-            "advisor": geometry.polyline_points(
-                (x_axis.to_view(p.value), y_axis.to_view(p.advisor_gain_percent))
-                for p in self.points
-            ),
-            "zero_y": y_axis.to_view(0.0),
-            "low": padded_low,
-            "high": padded_high,
-            "ticks": [
-                {
-                    "left": geometry.to_percent(x_axis.to_view(value), geometry.SWEEP_VIEW[0]),
-                    "label": (
-                        f"{value:.0f}{fmt.DEGREE_SIGN}"
-                        if axis is SweepAxis.DIRECTION
-                        else fmt.f1(value)
-                    ),
-                }
-                # Eight ticks divides both ranges into round numbers: 0 to 350 in
-                # fifties, and 4.0 to 14.5 in clean halves. Seven would label the
-                # direction axis 58, 117, 175 -- accurate and unreadable.
-                for value in x_axis.ticks(8)
-            ],
-        }
-
-    @rx.var(cache=True)
-    def reference_points(self) -> str:
-        return str(self._chart.get("reference", ""))
-
-    @rx.var(cache=True)
-    def advisor_points(self) -> str:
-        return str(self._chart.get("advisor", ""))
-
-    @rx.var(cache=True)
-    def zero_line_y(self) -> str:
-        chart = self._chart
-        _, _, _, bottom = geometry.SWEEP_PLOT
-        return f"{float(chart.get('zero_y', bottom)):.1f}"
-
-    @rx.var(cache=True)
-    def zero_label_top(self) -> str:
-        chart = self._chart
-        if not chart:
-            return "50%"
-        return geometry.to_percent(float(chart["zero_y"]), geometry.SWEEP_VIEW[1])
-
-    @rx.var(cache=True)
-    def zero_label_opacity(self) -> str:
-        """Hidden when the zero line has been pushed against an edge, where its
-        label would collide with the axis maximum."""
-        chart = self._chart
-        if not chart:
-            return "0"
-        _, _, top, bottom = geometry.SWEEP_PLOT
-        y = float(chart["zero_y"])
-        return "1" if top + 14 < y < bottom - 12 else "0"
-
-    @rx.var(cache=True)
-    def gain_max_label(self) -> str:
-        chart = self._chart
-        return f"{fmt.f1(float(chart['high']))}%" if chart else "—"
-
-    @rx.var(cache=True)
-    def gain_min_label(self) -> str:
-        chart = self._chart
-        return f"{fmt.f1(float(chart['low']))}%" if chart else "—"
-
-    @rx.var(cache=True)
-    def x_ticks(self) -> list[dict[str, str]]:
-        chart = self._chart
-        return list(chart.get("ticks", []))  # type: ignore[arg-type]
-
-    @rx.var(cache=True)
-    def finding_text(self) -> str:
-        return sweep_finding(self.points, SweepAxis(self.axis))
-
-    @rx.var(cache=True)
-    def rows(self) -> list[dict[str, str]]:
-        unit_suffix = fmt.DEGREE_SIGN if self.is_direction else " m/s"
-        return [
-            {
-                "condition": f"{fmt.f1(point.value)}{unit_suffix}",
-                "baseline": fmt.f3(point.baseline_mw),
-                "reference": fmt.f3(point.reference_mw),
-                "reference_gain": fmt.signed_percent(point.reference_gain_percent),
-                "advisor_gain": fmt.signed_percent(point.advisor_gain_percent),
-                "captured": (
-                    "—"
-                    if point.captured_fraction is None
-                    else fmt.percent(point.captured_fraction)
-                ),
-                "captured_colour": (
-                    tk.STAT_GOOD
-                    if point.captured_fraction is not None
-                    and point.captured_fraction > 0.8
-                    else tk.INK_2
-                ),
-            }
-            for point in self.points
-        ]
-
-    # ---------------------------------------------------------------- handlers
-
-    @rx.event
-    def choose_axis(self, axis: str) -> None:
-        """Switching axis discards the series: it described a different question."""
-        self.axis = axis
-        self.points = []
-        self.progress = 0.0
-
-    @rx.event
-    def cancel_run(self) -> None:
-        self.cancel_sweep = True
-
-    @rx.event(background=True)
-    async def run(self):
-        """Solve every condition, publishing the series as it grows."""
-        async with self:
-            if self.running or not self.turbines:
-                return
-            plan = self._sweep_plan()
-            if plan is None:
-                return
-            self.running = True
-            self.cancel_sweep = False
-            self.points = []
-            self.progress = 0.0
-
-        steps = plan()
-        while True:
-            step = await rx.run_in_thread(lambda: next(steps, None))
-            if step is None:
-                break
-            async with self:
-                if self.cancel_sweep:
-                    break
-                self.points = list(step.points)
-                self.progress = step.fraction
-
-        async with self:
-            self.running = False
-            self.cancel_sweep = False
-
-    def _sweep_plan(self):
-        """Freeze the inputs before the task lets go of the lock.
-
-        With no adjustable set the sweep uses every turbine: a sweep of nothing
-        would be a chart of zeroes, and the more useful default is "what could this
-        layout do".
-        """
-        layout = self._layout()
-        conditions = self._conditions()
-        positions = {t.id: i for i, t in enumerate(self.turbines)}
-        indices = sorted(positions[i] for i in self.adjustable_ids if i in positions)
-        if not indices:
-            indices = list(range(len(self.turbines)))
-        axis = SweepAxis(self.axis)
-        return lambda: run_sweep(analytic, layout, conditions, axis, indices)

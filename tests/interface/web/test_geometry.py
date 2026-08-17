@@ -19,8 +19,6 @@ from agentic_wind_farm.interface.web.geometry import (
     label_placement,
     pad_range,
     polyline_points,
-    series_within,
-    sweep_axes,
     to_percent,
 )
 
@@ -120,26 +118,6 @@ def test_a_range_that_only_just_spans_the_minimum_is_left_alone() -> None:
     assert (lo, hi) == pytest.approx((0.0, 1.0))
 
 
-def test_a_series_range_includes_the_baseline_by_default() -> None:
-    """The sweep chart plots gain *over* the aligned baseline, so zero has to be
-    on the chart even when every advisor beat it."""
-    lo, hi = series_within([1.2, 3.4, 2.0])
-
-    assert lo == pytest.approx(0.0)
-    assert hi == pytest.approx(3.4)
-
-
-def test_a_series_range_can_exclude_zero_when_asked() -> None:
-    lo, hi = series_within([1.2, 3.4], include_zero=False)
-
-    assert (lo, hi) == pytest.approx((1.2, 3.4))
-
-
-def test_an_empty_series_gets_a_harmless_range() -> None:
-    """The sweep chart renders before any condition has been solved."""
-    assert series_within([], include_zero=False) == (0.0, 1.0)
-
-
 # --------------------------------------------------------------------------
 # Formatting
 # --------------------------------------------------------------------------
@@ -198,16 +176,3 @@ def test_the_optimum_label_never_rises_above_the_plot() -> None:
     _, top, _ = label_placement(300.0, 14.0)
 
     assert float(top.rstrip("%")) >= 22.0 / CURVE_VIEW[1] * 100.0 - 0.01
-
-
-# --------------------------------------------------------------------------
-# The sweep chart
-# --------------------------------------------------------------------------
-
-
-def test_the_sweep_axes_span_a_full_direction_range() -> None:
-    x_axis, y_axis = sweep_axes(0.0, 350.0, -1.0, 4.0)
-
-    assert x_axis.to_view(0.0) == pytest.approx(52.0)
-    assert x_axis.to_view(350.0) == pytest.approx(944.0)
-    assert y_axis.to_view(4.0) < y_axis.to_view(-1.0)

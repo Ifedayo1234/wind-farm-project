@@ -163,6 +163,12 @@ class YawRecommendation(_Frozen):
 
     `source` records which advisor produced it so that sweep results and LLM
     results remain distinguishable once they are logged side by side.
+
+    `expected_gain_percent` is the advisor's *own* estimate of what it achieved.
+    It is held apart from every measured figure in this module deliberately: it
+    is an assertion, not evidence, and the only honest thing to do with it is
+    show it beside the wake model's measurement and say which is which. An
+    advisor that offers no estimate leaves it `None` rather than claiming zero.
     """
 
     yaw: YawSettings
@@ -170,6 +176,7 @@ class YawRecommendation(_Frozen):
     expected_objective: str = ""
     rationale: str = ""
     source: Literal["sweep", "llm", "baseline"] = "sweep"
+    expected_gain_percent: float | None = None
 
 
 class OptimisationOutcome(_Frozen):

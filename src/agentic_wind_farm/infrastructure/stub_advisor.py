@@ -1,10 +1,16 @@
-"""A stand-in for the LLM advisor, so the interface can be built without a key.
+"""A stand-in for the LLM advisor, where a real call cannot be afforded.
 
 :class:`~agentic_wind_farm.infrastructure.groq_advisor.GroqYawAdvisor` needs an
-API key, a network, and several seconds per call. None of those are available while
-laying out a panel, and the panel has six distinct states to get right -- including
-three that only appear when something goes wrong, which are precisely the ones a
-live model will not produce on demand.
+API key, a network, and several seconds per call. The workbench pays that price and
+asks the live model. The **sweep** page cannot: it re-runs every advisor at every
+condition, so one sweep would be dozens of sequential round trips. That is where
+this advisor still stands in, and the series it produces is labelled *simulated*
+wherever it is drawn.
+
+It is also what made the panel designable in the first place -- six states to get
+right, three of which only appear when something goes wrong, which are precisely
+the ones a live model will not produce on demand. :class:`ForcedOutcome` still
+selects them for anything that needs to reach those states deliberately.
 
 So this advisor fakes the *output* while keeping the interface honest:
 
@@ -14,14 +20,15 @@ So this advisor fakes the *output* while keeping the interface honest:
   and lands short. If the stub returned the optimum, the scorecard would always
   read 100 per cent and the panel that exists to show a shortfall would never show
   one.
-* It claims more than it achieved. The design puts the model's own estimate beside
-  the measured figure specifically to mark the difference, so the stub has to
-  produce a claim worth distrusting.
+* It claims more than it achieved, filling in ``expected_gain_percent`` the way the
+  real model does. The design puts the model's own estimate beside the measured
+  figure specifically to mark the difference, so the stub has to produce a claim
+  worth distrusting.
 * Its failures are selectable rather than random, via :class:`ForcedOutcome`.
 
 What it does *not* fake is latency: ``recommend`` is synchronous and
-port-conforming, exactly like the real advisor. Staged timing belongs to the
-caller, which in the app is a background event handler.
+port-conforming, exactly like the real advisor. Timing belongs to the caller, which
+in the app is a background event handler.
 """
 
 from __future__ import annotations
@@ -141,7 +148,27 @@ class StubYawAdvisor:
             ),
             rationale=self._rationale(observation, adjustable, angles),
             source="llm",
+            # Claimed against the gain this setting actually produces, which the
+            # stub can measure because it has the simulator the real advisor does
+            # not. Overstated on purpose: see below.
+            expected_gain_percent=self.overstated_claim_percent(
+                self._measured_gain_percent(observation, angles)
+            ),
         )
+
+    def _measured_gain_percent(
+        self, observation: FarmObservation, angles: Sequence[float]
+    ) -> float:
+        """What the proposal is worth, so the claim has something to overstate."""
+        baseline_w = observation.current.farm_power_w
+        if baseline_w <= 0.0:
+            return 0.0
+        proposed = self._simulator.evaluate(
+            observation.layout,
+            observation.conditions,
+            [YawSettings(angles=tuple(angles))],
+        )[0]
+        return (proposed.farm_power_w - baseline_w) / baseline_w * 100.0
 
     def overstated_claim_percent(self, measured_gain_percent: float) -> float:
         """What the model says it achieved: more than it did.
